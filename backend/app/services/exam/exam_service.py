@@ -185,6 +185,11 @@ class ExamService:
                 extra={"event": "exam.reparsed", "exam_id": exam_id, "question_count": len(questions)}
             )
         
+        except asyncio.CancelledError:
+            # 任务被取消时显式标记失败，避免一直卡在 processing
+            logger.warning(f"试卷重解析任务被取消: {exam_id}")
+            self.storage.update_status(exam_id, "failed", error_message="处理被取消")
+            raise
         except Exception as e:
             error_msg = str(e)
             logger.error(f"试卷重解析失败: {exam_id}, 错误: {error_msg}")
@@ -258,6 +263,11 @@ class ExamService:
                 extra={"event": "exam.completed", "exam_id": exam_id, "question_count": len(questions)}
             )
         
+        except asyncio.CancelledError:
+            # 任务被取消时显式标记失败，避免一直卡在 processing
+            logger.warning(f"试卷解析任务被取消: {exam_id}")
+            self.storage.update_status(exam_id, "failed", error_message="处理被取消")
+            raise
         except Exception as e:
             error_msg = str(e)
             logger.error(f"试卷处理失败: {exam_id}, 错误: {error_msg}")

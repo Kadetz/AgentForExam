@@ -768,8 +768,28 @@ const renderMathInText = (text) => {
     return html
   })
 
+  // 再处理块级公式：\[ ... \]（兼容多重反斜杠）
+  const blockBracketPattern = new RegExp('\\\\+\\[([\\s\\S]+?)\\\\+\\]', 'g')
+  result = result.replace(blockBracketPattern, (match, tex) => {
+    const html = katex.renderToString(tex.trim(), {
+      displayMode: true,
+      throwOnError: false
+    })
+    return html
+  })
+
   // 再处理行内公式：$ ... $（避免与块级公式冲突）
   result = result.replace(/\$([^$\n]+?)\$/g, (match, tex) => {
+    const html = katex.renderToString(tex.trim(), {
+      displayMode: false,
+      throwOnError: false
+    })
+    return html
+  })
+
+  // 再处理行内公式：\( ... \)（兼容多重反斜杠）
+  const inlineParenPattern = new RegExp('\\\\+\\(([\\s\\S]+?)\\\\+\\)', 'g')
+  result = result.replace(inlineParenPattern, (match, tex) => {
     const html = katex.renderToString(tex.trim(), {
       displayMode: false,
       throwOnError: false

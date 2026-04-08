@@ -428,14 +428,74 @@ class ExamParser:
             return []
         except json.JSONDecodeError as e:
             logger.warning(f"JSON 解析失败: {e}, 内容片段: {cleaned_content[:100]}...")
+
+            # 二次尝试：修复 LaTeX 里的反斜杠导致的非法 JSON 转义（如 \() \frac 等）
+            try:
+                fixed = self._escape_json_backslashes(cleaned_content)
+                data = json.loads(fixed)
+                if isinstance(data, dict):
+                    for key in ["questions", "items", "data"]:
+                        if key in data and isinstance(data[key], list):
+                            return data[key]
+                    for _, value in data.items():
+                        if isinstance(value, list):
+                            return value
+                    return []
+                if isinstance(data, list):
+                    return data
+            except Exception as e2:
+                logger.warning(f"JSON 修复解析失败: {e2}")
+
             # 尝试更激进的提取：找最外层的 [ ... ]
             try:
                 match = re.search(r'\[.*\]', content, re.DOTALL)
                 if match:
                     return json.loads(match.group())
-            except:
+            except Exception:
                 pass
             return []
+
+    def _escape_json_backslashes(self, text: str) -> str:
+        """将 JSON 字符串中的非标准转义反斜杠进行转义，避免 json.loads 失败。
+
+        只在 json.loads 失败时调用，用于容错 LLM 输出中的 LaTeX 反斜杠。
+        """
+        result = []
+        in_string = False
+        escaped = False
+
+        for i, ch in enumerate(text):
+            if not in_string:
+                if ch == '"':
+                    in_string = True
+                result.append(ch)
+                continue
+
+            # in JSON string
+            if escaped:
+                result.append(ch)
+                escaped = False
+                continue
+
+            if ch == '\\':
+                # 仅保留对 \" \\ \/ 的原始转义，其余一律双写
+                next_ch = text[i + 1] if i + 1 < len(text) else ''
+                if next_ch in ['"', '\\', '/']:
+                    result.append(ch)
+                    escaped = True
+                else:
+                    # 变成 \\ ，让 json 解析为字面反斜杠
+                    result.append('\\\\')
+                continue
+
+            if ch == '"':
+                in_string = False
+                result.append(ch)
+                continue
+
+            result.append(ch)
+
+        return ''.join(result)
     
     def _post_process(self, raw_questions: List[dict], exam_id: str, year: str) -> List[Question]:
         """后处理：校验、规范化、生成ID"""

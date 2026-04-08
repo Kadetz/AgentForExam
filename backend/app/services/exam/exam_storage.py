@@ -33,8 +33,14 @@ class ExamStorage:
         self._index_path = self.base_dir / "index.json"
         self._index: Dict[str, dict] = self._load_index()
     
-    def _load_index(self) -> Dict[str, dict]:
-        """加载试卷索引"""
+    def _load_index(self, force_reload: bool = False) -> Dict[str, dict]:
+        """加载试卷索引
+        
+        Args:
+            force_reload: 如为 True，强制重新从磁盘加载
+        """
+        if not force_reload and hasattr(self, "_index") and isinstance(self._index, dict):
+            return self._index
         if self._index_path.exists():
             try:
                 with open(self._index_path, 'r', encoding='utf-8') as f:
@@ -42,6 +48,10 @@ class ExamStorage:
             except Exception:
                 return {}
         return {}
+
+    def _refresh_index(self) -> None:
+        """刷新索引（适配多进程/多实例场景）"""
+        self._index = self._load_index(force_reload=True)
     
     def _save_index(self) -> None:
         """保存试卷索引"""
@@ -65,6 +75,7 @@ class ExamStorage:
         Returns:
             新创建的 exam_id
         """
+        self._refresh_index()
         exam_id = str(uuid.uuid4())
         exam_dir = self.get_exam_dir(exam_id)
         
@@ -92,6 +103,7 @@ class ExamStorage:
         Returns:
             保存后的文件路径
         """
+        self._refresh_index()
         exam_dir = self.get_exam_dir(exam_id)
         # 保留原始文件名的扩展名
         ext = Path(original_filename).suffix.lower() or ".pdf"
@@ -108,6 +120,7 @@ class ExamStorage:
     
     def save_raw_markdown(self, exam_id: str, markdown_content: str) -> Path:
         """保存 OCR 解析后的原始 Markdown"""
+        self._refresh_index()
         exam_dir = self.get_exam_dir(exam_id)
         md_path = exam_dir / "raw.md"
         md_path.write_text(markdown_content, encoding='utf-8')
@@ -127,6 +140,7 @@ class ExamStorage:
     
     def save_parsed_json(self, exam_id: str, exam_paper: ExamPaper) -> Path:
         """保存结构化解析结果"""
+        self._refresh_index()
         exam_dir = self.get_exam_dir(exam_id)
         json_path = exam_dir / "parsed.json"
         
@@ -145,6 +159,7 @@ class ExamStorage:
     
     def update_status(self, exam_id: str, status: str, error_message: str = None) -> None:
         """更新试卷处理状态"""
+        self._refresh_index()
         if exam_id in self._index:
             self._index[exam_id]["status"] = status
             self._index[exam_id]["updated_at"] = datetime.utcnow().isoformat() + "Z"
@@ -154,6 +169,7 @@ class ExamStorage:
 
     def update_year(self, exam_id: str, year: str) -> None:
         """更新试卷年份（如由文件名/内容推断后写回）"""
+        self._refresh_index()
         if exam_id in self._index:
             self._index[exam_id]["year"] = str(year)
             self._index[exam_id]["updated_at"] = datetime.utcnow().isoformat() + "Z"
@@ -174,6 +190,7 @@ class ExamStorage:
     
     def get_exam_status(self, exam_id: str) -> Optional[dict]:
         """获取试卷状态信息"""
+        self._refresh_index()
         return self._index.get(exam_id)
     
     def list_exams(self, year: str = None, subject: str = None) -> List[ExamListItem]:
@@ -183,6 +200,7 @@ class ExamStorage:
             year: 按年份筛选（字符串）
             subject: 按科目筛选
         """
+        self._refresh_index()
         items = []
         for exam_id, info in self._index.items():
             # 筛选条件
@@ -207,6 +225,7 @@ class ExamStorage:
     
     def delete_exam(self, exam_id: str) -> bool:
         """删除试卷及其所有文件"""
+        self._refresh_index()
         exam_dir = self.base_dir / exam_id
         if exam_dir.exists():
             shutil.rmtree(exam_dir, ignore_errors=True)

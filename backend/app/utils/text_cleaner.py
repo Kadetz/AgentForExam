@@ -27,11 +27,24 @@ class TextCleaner:
     # 匹配 <latexit> 标签
     LATEXIT_PATTERN = re.compile(r'<latexit[^>]*>([^<]*)</latexit>', re.DOTALL)
     
+    # 匹配定位标记 <|LOC_...|>
+    LOC_PATTERN = re.compile(r'<\|LOC_[^|]*\|>')
+    
     # 匹配常见页眉页脚模式
     HEADER_FOOTER_PATTERNS = [
         re.compile(r'^第\s*\d+\s*页.*$', re.MULTILINE),
         re.compile(r'^Page\s*\d+.*$', re.MULTILINE | re.IGNORECASE),
         re.compile(r'^[-—_]{10,}$', re.MULTILINE),  # 分隔线
+    ]
+    
+    # 匹配主标题（文档标题）
+    MAIN_TITLE_PATTERN = re.compile(r'^(?:\d{4}\s*年)?(?:考研|考试|试卷|数学|英语|政治|专业课|高等数学|线性代数|概率论).*?(?:试卷|考试|卷|题|二|一|三)?$', re.MULTILINE)
+    
+    # 匹配部分标题（选择题、填空题等）
+    SECTION_TITLE_PATTERNS = [
+        re.compile(r'^[一二三四五六七八九十]+、.*?题', re.MULTILINE),
+        re.compile(r'^第[一二三四五六七八九十\d]+部分.*?题', re.MULTILINE),
+        re.compile(r'^[（(]\d+[）)].*?题', re.MULTILINE),
     ]
     
     def __init__(self, base64_output_dir: Path = None):
@@ -43,7 +56,7 @@ class TextCleaner:
         self._base64_map: Dict[str, str] = {}
         self._next_index = 1
     
-    def clean(self, text: str, extract_images: bool = True) -> Tuple[str, Dict[str, str]]:
+    def clean(self, text: str, extract_images: bool = True, format_titles: bool = True) -> Tuple[str, Dict[str, str]]:
         """执行完整的文本清洗流程
         
         Args:
@@ -69,7 +82,14 @@ class TextCleaner:
         # 3. 移除页眉页脚
         cleaned = self._remove_headers_footers(cleaned)
         
-        # 4. 规范化空白字符
+        # 4. 移除定位标记
+        cleaned = self._remove_loc_markers(cleaned)
+        
+        # 5. 检测和格式化标题
+        if format_titles:
+            cleaned = self._format_titles(cleaned)
+        
+        # 6. 规范化空白字符
         cleaned = self._normalize_whitespace(cleaned)
         
         return cleaned, self._base64_map
@@ -140,6 +160,39 @@ class TextCleaner:
             result = pattern.sub('', result)
         return result
     
+    def _remove_loc_markers(self, text: str) -> str:
+        """移除定位标记 <|LOC_...|>"""
+        return self.LOC_PATTERN.sub('', text)
+    
+    def _format_titles(self, text: str) -> str:
+        """检测和格式化标题为Markdown格式"""
+        lines = text.split('\n')
+        formatted_lines = []
+        
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if not stripped:
+                formatted_lines.append(line)
+                continue
+            
+            # 检查是否为主标题（通常在文档开头或特定位置）
+            if i < 5 and self.MAIN_TITLE_PATTERN.match(stripped):
+                formatted_lines.append(f"# {stripped}")
+                continue
+            
+            # 检查是否为部分标题
+            is_section_title = False
+            for pattern in self.SECTION_TITLE_PATTERNS:
+                if pattern.match(stripped):
+                    formatted_lines.append(f"## {stripped}")
+                    is_section_title = True
+                    break
+            
+            if not is_section_title:
+                formatted_lines.append(line)
+        
+        return '\n'.join(formatted_lines)
+    
     def _normalize_whitespace(self, text: str) -> str:
         """规范化空白字符"""
         # 统一换行符
@@ -171,7 +224,7 @@ class TextCleaner:
                 json.dump(self._base64_map, f, ensure_ascii=False, indent=2)
 
 
-def clean_exam_text(text: str, images_dir: Path = None) -> Tuple[str, Dict[str, str]]:
+def clean_exam_text(text: str, images_dir: Path = None, format_titles: bool = True) -> Tuple[str, Dict[str, str]]:
     """快捷函数：清洗试卷文本
     
     Args:
@@ -182,4 +235,4 @@ def clean_exam_text(text: str, images_dir: Path = None) -> Tuple[str, Dict[str, 
         (清洗后的文本, Base64映射)
     """
     cleaner = TextCleaner(base64_output_dir=images_dir)
-    return cleaner.clean(text)
+    return cleaner.clean(text, format_titles=format_titles)
