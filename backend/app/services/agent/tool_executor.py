@@ -33,6 +33,7 @@
 import time
 import asyncio
 from typing import Dict, Any, List, Optional
+from langsmith import traceable
 from app.services.agent.tool_registry import ToolRegistry, ToolDefinition
 from app.config import get_logger
 
@@ -46,6 +47,7 @@ class ToolExecutor:
         self.registry = registry
         self.execution_history: List[Dict] = []  # 执行历史
     
+    @traceable(name="tool-execute", run_type="tool")
     async def execute(
         self,
         tool_name: str,
@@ -159,6 +161,7 @@ class ToolExecutor:
         import inspect
         return inspect.isasyncgenfunction(tool.handler)
     
+    @traceable(name="tool-execute-generator", run_type="tool")
     async def execute_generator(
         self,
         tool_name: str,

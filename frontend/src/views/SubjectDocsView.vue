@@ -311,9 +311,12 @@
               
               <!-- 选项 -->
               <div v-if="data.data.options && data.data.options.length" class="node-options">
-                <div v-for="(opt, idx) in data.data.options" :key="idx" class="option-item">
-                  {{ opt }}
-                </div>
+                <div
+                  v-for="(opt, idx) in data.data.options"
+                  :key="idx"
+                  class="option-item"
+                  v-html="formatContent(opt, data.data.exam_id)"
+                ></div>
               </div>
             </div>
           </template>
@@ -681,9 +684,23 @@ const formatContent = (content, examId) => {
         latexMatches.push({ tex, display: true });
         return `LATEXBLOCK${latexMatches.length - 1}ENDLATEXBLOCK`;
       });
+
+      // 保护块级公式 \[...\]（兼容多重反斜杠）
+      const blockBracketPattern = new RegExp('\\\\+\\[([\\s\\S]+?)\\\\+\\]', 'g');
+      processed = processed.replace(blockBracketPattern, (match, tex) => {
+        latexMatches.push({ tex, display: true });
+        return `LATEXBLOCK${latexMatches.length - 1}ENDLATEXBLOCK`;
+      });
       
       // 保护行内公式 $...$ 
       processed = processed.replace(/\$([^$\n]+?)\$/g, (match, tex) => {
+        latexMatches.push({ tex, display: false });
+        return `LATEXINLINE${latexMatches.length - 1}ENDLATEXINLINE`;
+      });
+
+      // 保护行内公式 \(...\)（兼容多重反斜杠）
+      const inlineParenPattern = new RegExp('\\\\+\\(([\\s\\S]+?)\\\\+\\)', 'g');
+      processed = processed.replace(inlineParenPattern, (match, tex) => {
         latexMatches.push({ tex, display: false });
         return `LATEXINLINE${latexMatches.length - 1}ENDLATEXINLINE`;
       });

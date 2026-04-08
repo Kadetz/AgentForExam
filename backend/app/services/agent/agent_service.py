@@ -39,7 +39,10 @@ from app.services.agent.tools.mindmap_tool import MINDMAP_TOOL
 from app.services.agent.tools.query_tool import QUERY_TOOL
 from app.services.agent.tools.list_documents_tool import LIST_DOCUMENTS_TOOL
 from app.services.agent.tools.read_tool import READ_TOOL
+from app.services.agent.tools.exam_read_tool import READ_EXAM_TOOL
 from app.services.lightrag_service import LightRAGService
+from app.services.conversation_service import ConversationService
+from app.services.exam.exam_storage import ExamStorage
 from app.services.memory_service import MemoryService
 import app.config as config
 import aiohttp
@@ -68,6 +71,7 @@ class AgentService:
         self.tool_registry.register(QUERY_TOOL)
         self.tool_registry.register(LIST_DOCUMENTS_TOOL)
         self.tool_registry.register(READ_TOOL)
+        self.tool_registry.register(READ_EXAM_TOOL)
         
         logger.info(
             "Agent 服务初始化完成",
@@ -178,7 +182,129 @@ class AgentService:
 - 每个引用都包含了可追溯的原文内容
 - 对于数学公式, 行内公式用 $...$ 块级公式用 $$...$$
 """
-    
+
+    def _build_exam_analysis_context(self, conversation_id: str) -> str:
+        """为试题分析对话注入已选试卷的上下文信息。"""
+        try:
+            conversation = ConversationService().get_conversation(conversation_id)
+        except Exception:
+            conversation = None
+
+        if not conversation or conversation.get("conversation_type") != "exam_analysis":
+            return ""
+
+        selected_exam_ids = conversation.get("selected_exam_ids") or []
+        if not selected_exam_ids:
+            return ""
+
+        exam_storage = ExamStorage()
+        lines = []
+        for eid in selected_exam_ids:
+            info = exam_storage.get_exam_status(eid) or {}
+            title = (info.get("title") or "Untitled").strip() or "Untitled"
+            year = str(info.get("year") or "").strip()
+            subject = (info.get("subject") or "").strip()
+            status = (info.get("status") or "").strip()
+
+            meta_parts = []
+            if year and year.lower() != "unknown":
+                meta_parts.append(year)
+            if subject:
+                meta_parts.append(subject)
+            meta = " / ".join(meta_parts)
+
+            line = f"- {title} (exam_id={eid}"
+            if meta:
+                line += f", {meta}"
+            if status and status != "completed":
+                line += f", status={status}"
+            line += ")"
+            lines.append(line)
+
+        if len(selected_exam_ids) == 1:
+            disambiguation = (
+                f"Only one exam is selected (exam_id={selected_exam_ids[0]}). "
+                "If the user refers to \"this exam\", assume this one."
+            )
+        else:
+            disambiguation = (
+                "Multiple exams are selected. If the user says \"this exam\" without "
+                "clarifying, ask which exam by year or title."
+            )
+
+        return (
+            "Exam analysis context:\n"
+            "Selected exams:\n"
+            f"{chr(10).join(lines)}\n"
+            f"{disambiguation}\n"
+            "Use these exam_ids as the authoritative identifiers for the selected papers.\n"
+            "If you need question content from a selected exam, use the read_exam tool (not list_documents/read)."
+        )
+
+    def _format_exam_questions_for_llm(self, questions: List[Dict[str, Any]]) -> str:
+        lines: List[str] = []
+        for q in questions:
+            header = f"Q{q.get('index')} ({q.get('type')})"
+            if q.get("score") is not None:
+                header += f" score={q.get('score')}"
+            if q.get("question_id"):
+                header += f" id={q.get('question_id')}"
+            lines.append(header)
+            content = (q.get("content") or "").strip()
+            if content:
+                lines.append(content)
+            options = q.get("options") or []
+            if options:
+                lines.append("Options:")
+                for i, opt in enumerate(options, 1):
+                    opt_text = (opt or "").strip()
+                    if opt_text:
+                        lines.append(f"{i}. {opt_text}")
+            sub_questions = q.get("sub_questions") or []
+            if sub_questions:
+                lines.append("Sub-questions:")
+                for sq in sub_questions:
+                    sq_header = f"- Q{sq.get('index')} ({sq.get('type')})"
+                    if sq.get("question_id"):
+                        sq_header += f" id={sq.get('question_id')}"
+                    lines.append(sq_header)
+                    sq_content = (sq.get("content") or "").strip()
+                    if sq_content:
+                        lines.append(sq_content)
+            lines.append("")
+        return "\n".join(lines).strip()
+
+    def _build_read_exam_guard(self, tool_results: List[Dict[str, Any]]) -> str:
+        contents: List[str] = []
+        for item in tool_results:
+            if item.get("tool_name") != "read_exam":
+                continue
+            result_data = item.get("result", {})
+            if not isinstance(result_data, dict):
+                continue
+            if result_data.get("status") != "success":
+                continue
+            handler_result = result_data.get("result", {})
+            if not isinstance(handler_result, dict):
+                continue
+            content = handler_result.get("content") or ""
+            if not content:
+                questions = handler_result.get("questions") or []
+                if isinstance(questions, list) and questions:
+                    content = self._format_exam_questions_for_llm(questions)
+            if content:
+                contents.append(content)
+        if not contents:
+            return ""
+        merged = "\n\n".join(contents)
+        return (
+            "重要：以下是试卷题目原文，仅允许基于这些内容作答。"
+            "不得编造不存在的题干、条件或结论。如需其他题目，请先说明当前内容不足。"
+            "\n\n试卷题目原文：\n"
+            f"{merged}"
+        )
+
+    @traceable(name="chat-agent", run_type="chain")
     async def process_user_query(
         self,
         conversation_id: str,
@@ -202,6 +328,9 @@ class AgentService:
         
         # 2. 构建系统提示词
         system_prompt = self._build_agent_system_prompt()
+        exam_context = self._build_exam_analysis_context(conversation_id)
+        if exam_context:
+            system_prompt = f"{system_prompt}\n\n{exam_context}"
         
         # 3. 获取历史对话
         if conversation_history is None:
@@ -946,6 +1075,9 @@ class AgentService:
         complete_messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt}
         ]
+        exam_guard = self._build_read_exam_guard(tool_results)
+        if exam_guard:
+            complete_messages.append({"role": "system", "content": exam_guard})
                             
         if conversation_history:
             for msg in conversation_history:
@@ -1152,11 +1284,14 @@ class AgentService:
         complete_messages = validated_messages
                             
         # 7. 构建最终 payload
+        final_temperature = 0.7
+        if exam_guard:
+            final_temperature = 0.2
         final_payload = {
             "model": model,
             "messages": complete_messages,
             "stream": True,
-            "temperature": 0.7,
+            "temperature": final_temperature,
         }
         
         print("📦 [Agent] 最终 payload 结构:")
@@ -1259,6 +1394,10 @@ class AgentService:
                 message = tool_result.get("message", "执行成功")
                 result_content = tool_result.get("result", "")
                 body_content = tool_result.get("content", "")  # read 等工具返回正文在 content
+                if not body_content:
+                    questions = tool_result.get("questions") or []
+                    if isinstance(questions, list) and questions:
+                        body_content = self._format_exam_questions_for_llm(questions)
                 mindmap_content = tool_result.get("mindmap_content", "")
                 
                 # 构建格式化结果

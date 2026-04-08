@@ -36,6 +36,7 @@ from typing import Dict, Any
 from app.services.agent.tool_registry import ToolDefinition, ToolParameter
 from app.services.document_service import DocumentService
 from app.services.conversation_service import ConversationService
+from app.services.exam.exam_storage import ExamStorage
 
 
 async def list_documents_handler(
@@ -63,8 +64,46 @@ async def list_documents_handler(
             documents = doc_service.list_documents_for_subject(subject_id)
         else:
             documents = doc_service.list_documents(conversation_id)
+
+        # exam_analysis ????????????????
+        exam_hint_lines = []
+        exam_ids = []
+        if conversation and conversation.get("conversation_type") == "exam_analysis":
+            exam_ids = conversation.get("selected_exam_ids") or []
+            if exam_ids:
+                exam_storage = ExamStorage()
+                for eid in exam_ids:
+                    info = exam_storage.get_exam_status(eid) or {}
+                    title = (info.get("title") or "Untitled").strip() or "Untitled"
+                    year = str(info.get("year") or "").strip()
+                    subject = (info.get("subject") or "").strip()
+                    meta_parts = []
+                    if year and year.lower() != "unknown":
+                        meta_parts.append(year)
+                    if subject:
+                        meta_parts.append(subject)
+                    meta = " / ".join(meta_parts)
+                    line = f"- {title} (exam_id={eid}"
+                    if meta:
+                        line += f", {meta}"
+                    line += ")"
+                    exam_hint_lines.append(line)
         
         if not documents:
+            if exam_hint_lines:
+                exam_hint_text = "\n".join(exam_hint_lines)
+                return {
+                    "status": "success",
+                    "message": "?????????????????????????? read_exam ???????",
+                    "result": (
+                        "?????????\n"
+                        "???????????????? read_exam ???????\n"
+                        f"?????????\n{exam_hint_text}"
+                    ),
+                    "documents": [],
+                    "document_count": 0,
+                    "selected_exams": exam_ids,
+                }
             return {
                 "status": "success",
                 "message": "当前对话中没有文档",
@@ -86,7 +125,12 @@ async def list_documents_handler(
             formatted_documents.append(formatted_doc)
         
         # 构建格式化的结果文本
-        result_parts = [f"当前对话共有 {len(documents)} 个文档：\n"]
+        result_parts = []
+        if exam_hint_lines:
+            exam_hint_text = "\n".join(exam_hint_lines)
+            result_parts.append("???????????????? read_exam ???????")
+            result_parts.append(f"?????????\n{exam_hint_text}\n")
+        result_parts.append(f"当前对话共有 {len(documents)} 个文档：\n")
         for i, doc in enumerate(formatted_documents, 1):
             status_text = {
                 "processing": "处理中",
@@ -135,7 +179,7 @@ async def list_documents_handler(
 # 定义列出文档工具
 LIST_DOCUMENTS_TOOL = ToolDefinition(
     name="list_documents",
-    description="列出当前对话中的所有文档，包括文件名、上传时间、状态等信息。",
+    description="??????????????????????????????????????????????????? read_exam?",
     parameters={
         "conversation_id": ToolParameter(
             type="string",
